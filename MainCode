@@ -1,0 +1,364 @@
+#include "raylib.h"
+#include <math.h>
+#include <stdlib.h>
+#include <time.h>
+
+#define SCREEN_WIDTH 800
+#define SCREEN_HEIGHT 600
+#define MAX_BULLETS 20
+#define MAX_TARGETS 20   // max targets for increasing wave count
+
+typedef struct {
+    Vector2 position;
+    Vector2 direction;
+    bool active;
+} Bullet;
+
+typedef struct {
+    Vector2 position;
+    float speed;
+    bool active;
+    int size;
+} Target;
+
+typedef struct {
+    Vector2 position;
+    float radius;
+    float alpha;
+    bool active;
+} Explosion;
+
+Vector2 GetOutsidePosition(int margin) {
+    int side = GetRandomValue(0, 3);
+    switch (side) {
+        case 0: return (Vector2){ GetRandomValue(0, SCREEN_WIDTH), -margin };
+        case 1: return (Vector2){ GetRandomValue(0, SCREEN_WIDTH), SCREEN_HEIGHT + margin };
+        case 2: return (Vector2){ -margin, GetRandomValue(0, SCREEN_HEIGHT) };
+        case 3: return (Vector2){ SCREEN_WIDTH + margin, GetRandomValue(0, SCREEN_HEIGHT) };
+    }
+    return (Vector2){ 0, 0 };
+}
+
+void Draw3DButton(Rectangle rect, const char *text, Color topColor, Color sideColor, Color borderColor, Color textColor) {
+    DrawRectangle(rect.x + 3, rect.y + 3, rect.width, rect.height, sideColor);
+    DrawRectangleRec(rect, topColor);
+    DrawRectangleLinesEx(rect, 2, borderColor);
+    int fontSize = 20;
+    int textWidth = MeasureText(text, fontSize);
+    DrawText(text, rect.x + rect.width / 2 - textWidth / 2, rect.y + rect.height / 2 - fontSize / 2, fontSize, textColor);
+}
+
+int main(void) {
+    InitWindow(SCREEN_WIDTH, SCREEN_HEIGHT, "Shooting Game with Waves and Explosions");
+    SetTargetFPS(60);
+    srand(time(0));
+
+    // Load textures
+    Texture2D playerTexture = LoadTexture("character3.png");
+    Texture2D slimeTexture = LoadTexture("slime.png");
+
+    float playerScale = 0.04f;
+    float playerWidth = playerTexture.width * playerScale;
+    float playerHeight = playerTexture.height * playerScale;
+
+    float slimeScale = 0.1f;  // smaller slime now
+    int slimeSize = (int)(slimeTexture.width * slimeScale);
+
+    enum { STATE_START, STATE_PLAYING, STATE_GAMEOVER, STATE_NEXT_WAVE } gameState = STATE_START;
+
+    Vector2 playerPos = { 0 };
+    float playerSpeed = 5.0f;
+    float playerRotation = 0.0f;
+
+    Bullet bullets[MAX_BULLETS] = { 0 };
+    float bulletSpeed = 10.0f;
+    int bulletRadius = 5;
+
+    Target targets[MAX_TARGETS] = { 0 };
+    int maxTargetsThisWave = 5;
+    float baseTargetSpeed = 0.5f;
+
+    Explosion explosions[MAX_BULLETS] = { 0 };
+
+    int currentWave = 1;
+    int score = 0;
+
+    while (!WindowShouldClose()) {
+        BeginDrawing();
+        ClearBackground(RAYWHITE);
+
+        if (gameState == STATE_START) {
+            ClearBackground((Color){ 120, 200, 150, 255 });
+            DrawRectangleRounded((Rectangle){ SCREEN_WIDTH/2 - 150, 100, 300, 350 }, 0.2f, 20, (Color){139,69,19,255});
+            DrawText("MENU", SCREEN_WIDTH/2 - 50, 120, 40, YELLOW);
+
+            Rectangle playButton = { SCREEN_WIDTH/2 - 75, 180, 150, 40 };
+            Rectangle exitButton = { SCREEN_WIDTH/2 - 75, 300, 150, 40 };
+
+            Draw3DButton(playButton, "PLAY", GREEN, DARKGREEN, BLACK, WHITE);
+            Draw3DButton(exitButton, "EXIT", RED, (Color){139,0,0,255}, BLACK, WHITE);
+
+            Vector2 mouse = GetMousePosition();
+            if (IsMouseButtonPressed(MOUSE_LEFT_BUTTON)) {
+                if (CheckCollisionPointRec(mouse, playButton)) {
+                    playerPos = (Vector2){ SCREEN_WIDTH / 2.0f, SCREEN_HEIGHT / 2.0f };
+                    playerRotation = 0.0f;
+                    currentWave = 1;
+                    score = 0;
+                    maxTargetsThisWave = 5;
+
+                    for (int i = 0; i < MAX_BULLETS; i++) bullets[i].active = false;
+                    for (int i = 0; i < MAX_TARGETS; i++) targets[i].active = false;
+                    for (int i = 0; i < MAX_TARGETS; i++) explosions[i].active = false;
+
+                    // Spawn first wave
+                    for (int i = 0; i < maxTargetsThisWave; i++) {
+                        targets[i].position = GetOutsidePosition(slimeSize);
+                        targets[i].speed = baseTargetSpeed;
+                        targets[i].size = slimeSize;
+                        targets[i].active = true;
+                    }
+
+                    gameState = STATE_PLAYING;
+                }
+                else if (CheckCollisionPointRec(mouse, exitButton)) {
+                    CloseWindow();
+                }
+            }
+        }
+        else if (gameState == STATE_PLAYING) {
+            // Player movement
+            if (IsKeyDown(KEY_W)) playerPos.y -= playerSpeed;
+            if (IsKeyDown(KEY_S)) playerPos.y += playerSpeed;
+            if (IsKeyDown(KEY_A)) playerPos.x -= playerSpeed;
+            if (IsKeyDown(KEY_D)) playerPos.x += playerSpeed;
+
+            // Boundaries
+            if (playerPos.x < 0) playerPos.x = 0;
+            if (playerPos.y < 0) playerPos.y = 0;
+            if (playerPos.x > SCREEN_WIDTH - playerWidth) playerPos.x = SCREEN_WIDTH - playerWidth;
+            if (playerPos.y > SCREEN_HEIGHT - playerHeight) playerPos.y = SCREEN_HEIGHT - playerHeight;
+
+            // Shooting & rotation only when shooting
+            if (IsMouseButtonPressed(MOUSE_LEFT_BUTTON)) {
+                Vector2 mouse = GetMousePosition();
+                Vector2 dir = { mouse.x - (playerPos.x + playerWidth / 2), mouse.y - (playerPos.y + playerHeight / 2) };
+                float len = sqrtf(dir.x * dir.x + dir.y * dir.y);
+                if (len != 0) {
+                    dir.x /= len;
+                    dir.y /= len;
+                }
+                playerRotation = atan2f(dir.y, dir.x) * RAD2DEG;
+
+                // Spawn bullet
+                for (int i = 0; i < MAX_BULLETS; i++) {
+                    if (!bullets[i].active) {
+                        bullets[i].position = (Vector2){ playerPos.x + playerWidth / 2, playerPos.y + playerHeight / 2 };
+                        bullets[i].direction = dir;
+                        bullets[i].active = true;
+                        break;
+                    }
+                }
+            }
+
+            // Update bullets
+            for (int i = 0; i < MAX_BULLETS; i++) {
+                if (bullets[i].active) {
+                    bullets[i].position.x += bullets[i].direction.x * bulletSpeed;
+                    bullets[i].position.y += bullets[i].direction.y * bulletSpeed;
+
+                    if (bullets[i].position.x < 0 || bullets[i].position.x > SCREEN_WIDTH ||
+                        bullets[i].position.y < 0 || bullets[i].position.y > SCREEN_HEIGHT) {
+                        bullets[i].active = false;
+                    } else {
+                        for (int j = 0; j < maxTargetsThisWave; j++) {
+                            if (targets[j].active) {
+                                Rectangle targetRect = {
+                                    targets[j].position.x,
+                                    targets[j].position.y,
+                                    targets[j].size,
+                                    targets[j].size
+                                };
+
+                                if (CheckCollisionCircleRec(bullets[i].position, bulletRadius, targetRect)) {
+                                    bullets[i].active = false;
+                                    targets[j].active = false;
+                                    score++;
+
+                                    // Create explosion at slime hit position (center of slime)
+                                    for (int e = 0; e < MAX_BULLETS; e++) {
+                                        if (!explosions[e].active) {
+                                            explosions[e].active = true;
+                                            explosions[e].position = (Vector2){   2, targets[j].position.y + targets[j].size / 2 };
+                                            explosions[e].radius = 10.0f;
+                                            explosions[e].alpha = 1.0f;
+                                            break;
+                                        }
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Update explosions (expand radius, fade alpha)
+            for (int i = 0; i < MAX_BULLETS; i++) {
+                if (explosions[i].active) {
+                    explosions[i].radius += 2.5f;
+                    explosions[i].alpha -= 0.05f;
+                    if (explosions[i].alpha <= 0) explosions[i].active = false;
+                }
+            }
+
+            // Update targets (slimes)
+            for (int i = 0; i < maxTargetsThisWave; i++) {
+                if (targets[i].active) {
+                    Vector2 dir = {
+                        (playerPos.x + playerWidth / 2) - (targets[i].position.x + targets[i].size / 2),
+                        (playerPos.y + playerHeight / 2) - (targets[i].position.y + targets[i].size / 2)
+                    };
+                    float len = sqrtf(dir.x * dir.x + dir.y * dir.y);
+                    if (len != 0) {
+                        dir.x /= len;
+                        dir.y /= len;
+                    }
+
+                    targets[i].position.x += dir.x * targets[i].speed;
+                    targets[i].position.y += dir.y * targets[i].speed;
+                    Rectangle playerRect = { playerPos.x, playerPos.y, playerWidth, playerHeight };
+                    Rectangle targetRect = { targets[i].position.x, targets[i].position.y, targets[i].size, targets[i].size };
+
+                    if (CheckCollisionRecs(playerRect, targetRect)) {
+                        gameState = STATE_GAMEOVER;
+                    }
+                }
+            }
+
+            // Check if wave cleared
+            bool waveCleared = true;
+            for (int i = 0; i < maxTargetsThisWave; i++) {
+                if (targets[i].active) {
+                    waveCleared = false;
+                    break;
+                }
+            }
+
+            if (waveCleared) {
+                playerPos = (Vector2){ SCREEN_WIDTH / 2.0f, SCREEN_HEIGHT / 2.0f };
+                gameState = STATE_NEXT_WAVE;
+            }
+
+            // Draw player
+            DrawTexturePro(
+                playerTexture,
+                (Rectangle){ 0, 0, playerTexture.width, playerTexture.height },
+                (Rectangle){ playerPos.x + playerWidth / 2, playerPos.y + playerHeight / 2, playerWidth, playerHeight },
+                (Vector2){ playerWidth / 2, playerHeight / 2 },
+                playerRotation,
+                WHITE
+            );
+
+            // Draw bullets
+            for (int i = 0; i < MAX_BULLETS; i++) {
+                if (bullets[i].active) {
+                    DrawCircleV(bullets[i].position, bulletRadius, RED);
+                }
+            }
+
+            // Draw slimes
+            for (int i = 0; i < maxTargetsThisWave; i++) {
+                if (targets[i].active) {
+                    DrawTextureEx(slimeTexture, targets[i].position, 0.0f, slimeScale, WHITE);
+                }
+            }
+
+            // Draw explosions (expanding circles fading out)
+            for (int i = 0; i < MAX_BULLETS; i++) {
+                if (explosions[i].active) {
+                    DrawCircleV(explosions[i].position, explosions[i].radius, (Color){ 255, 150, 0, (unsigned char)(255 * explosions[i].alpha) });
+                }
+            }
+
+            // HUD
+            DrawText(TextFormat("Wave: %d", currentWave), 10, 40, 20, BLUE);
+            DrawText(TextFormat("Score: %d", score), 10, 70, 20, DARKGREEN);
+            DrawText("WASD to move | Shoot with mouse", 10, 10, 20, DARKGRAY);
+        }
+        else if (gameState == STATE_NEXT_WAVE) {
+            DrawText(TextFormat("Wave %d Complete!", currentWave), SCREEN_WIDTH / 2 - 100, SCREEN_HEIGHT / 2 - 30, 30, GOLD);
+            DrawText("Press [SPACE] to start next wave", SCREEN_WIDTH / 2 - 170, SCREEN_HEIGHT / 2 + 10, 20, DARKGRAY);
+
+            if (IsKeyPressed(KEY_SPACE)) {
+                currentWave++;
+                maxTargetsThisWave += 2;  // Increase number of targets each wave
+                if (maxTargetsThisWave > MAX_TARGETS) maxTargetsThisWave = MAX_TARGETS;
+
+                float newSpeed = baseTargetSpeed + currentWave * 0.3f;
+
+                for (int i = 0; i < maxTargetsThisWave; i++) {
+                    targets[i].position = GetOutsidePosition(slimeSize);
+                    targets[i].speed = newSpeed;
+                    targets[i].size = slimeSize;
+                    targets[i].active = true;
+                }
+
+                for (int i = maxTargetsThisWave; i < MAX_TARGETS; i++) {
+                    targets[i].active = false;
+                }
+
+                for (int i = 0; i < MAX_BULLETS; i++) bullets[i].active = false;
+
+                gameState = STATE_PLAYING;
+            }
+        }
+        else if (gameState == STATE_GAMEOVER) {
+            ClearBackground((Color){ 40, 40, 40, 255 });
+
+            DrawText("💀 GAME OVER 💀", SCREEN_WIDTH / 2 - 120, SCREEN_HEIGHT / 2 - 100, 40, RED);
+
+            Rectangle againButton = { SCREEN_WIDTH / 2 - 100, SCREEN_HEIGHT / 2 - 20, 200, 40 };
+            Rectangle menuButton = { SCREEN_WIDTH / 2 - 100, SCREEN_HEIGHT / 2 + 40, 200, 40 };
+
+            Draw3DButton(againButton, "Play Again", GREEN, DARKGREEN, BLACK, WHITE);
+            Draw3DButton(menuButton, "Main Menu", ORANGE, (Color){100,50,20,255}, BLACK, WHITE);
+
+            Vector2 mouse = GetMousePosition();
+            if (IsMouseButtonPressed(MOUSE_LEFT_BUTTON)) {
+                if (CheckCollisionPointRec(mouse, againButton)) {
+                    playerPos = (Vector2){ SCREEN_WIDTH / 2.0f, SCREEN_HEIGHT / 2.0f };
+                    playerRotation = 0.0f;
+                    currentWave = 1;
+                    score = 0;
+                    maxTargetsThisWave = 5;
+
+                    for (int i = 0; i < MAX_BULLETS; i++) bullets[i].active = false;
+                    for (int i = 0; i < MAX_TARGETS; i++) targets[i].active = false;
+                    for (int i = 0; i < MAX_TARGETS; i++) explosions[i].active = false;
+
+                    // Spawn first wave
+                    for (int i = 0; i < maxTargetsThisWave; i++) {
+                        targets[i].position = GetOutsidePosition(slimeSize);
+                        targets[i].speed = baseTargetSpeed;
+                        targets[i].size = slimeSize;
+                        targets[i].active = true;
+                    }
+
+                    gameState = STATE_PLAYING;
+                }
+                else if (CheckCollisionPointRec(mouse, menuButton)) {
+                    gameState = STATE_START;
+                }
+            }
+        }
+
+        EndDrawing();
+    }
+
+    UnloadTexture(playerTexture);
+    UnloadTexture(slimeTexture);
+    CloseWindow();
+
+    return 0;
+}
